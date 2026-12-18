@@ -114,6 +114,7 @@ export function registerFixedTools(server, handlers) {
         allowed_tools: z.array(z.string()),
         anonymization_mode: z.string(),
         anonymization_trust: z.string().optional(),
+        anonymization_backend: z.string().optional(),
         effective_limits: z.object({
           max_rows: z.number().int().positive(),
           max_result_bytes: z.number().int().positive().nullable()
@@ -159,7 +160,10 @@ export function registerFixedTools(server, handlers) {
     "db_read",
     {
       title: "Execute Read-Only SQL",
-      description: "Execute a read-only SQL Server query for a specific target_id. Only SELECT statements and read-safe CTEs are allowed.",
+      description:
+        "Execute a read-only SQL Server query for a specific target_id. Only SELECT statements and read-safe CTEs are allowed. " +
+        "On targets with anonymization_backend \"gateway\" (see db_target_info) results carry placeholders such as [PIVA_3] or [PERSONA_2]: " +
+        "to filter by one, write it inside a string literal, e.g. WHERE piva = '[PIVA_3]' or LIKE '%[PERSONA_2]%'; the server binds the real value.",
       inputSchema: {
         target_id: z.string().min(1).describe("Target identifier to query."),
         sql: z.string().min(1).describe("Read-only SQL text. Write, DDL, and multi-statement input is rejected."),

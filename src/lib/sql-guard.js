@@ -89,7 +89,8 @@ function readDelimited(sql, start, closer, label) {
 /**
  * Single-pass T-SQL tokenizer. Comments are dropped; string literals and quoted identifiers are
  * kept as opaque tokens so that nothing inside them can influence the statement analysis.
- * Token types: word, string, quoted, punct.
+ * Token types: word, string, quoted, punct. Every token carries `start` and `end`, its offsets in
+ * `sql` (a string token includes its N prefix and quotes).
  */
 export function tokenizeSql(sql) {
   const tokens = [];
@@ -133,28 +134,28 @@ export function tokenizeSql(sql) {
 
     if ((char === "N" || char === "n") && next === "'") {
       const { value, end } = readDelimited(sql, index + 1, "'", "string literal");
-      tokens.push({ type: "string", value });
+      tokens.push({ type: "string", value, start: index, end });
       index = end;
       continue;
     }
 
     if (char === "'") {
       const { value, end } = readDelimited(sql, index, "'", "string literal");
-      tokens.push({ type: "string", value });
+      tokens.push({ type: "string", value, start: index, end });
       index = end;
       continue;
     }
 
     if (char === "[") {
       const { value, end } = readDelimited(sql, index, "]", "bracketed identifier");
-      tokens.push({ type: "quoted", value });
+      tokens.push({ type: "quoted", value, start: index, end });
       index = end;
       continue;
     }
 
     if (char === "\"") {
       const { value, end } = readDelimited(sql, index, "\"", "quoted identifier");
-      tokens.push({ type: "quoted", value });
+      tokens.push({ type: "quoted", value, start: index, end });
       index = end;
       continue;
     }
@@ -165,12 +166,12 @@ export function tokenizeSql(sql) {
         end += 1;
       }
       const value = sql.slice(index, end);
-      tokens.push({ type: "word", value, upper: value.toUpperCase() });
+      tokens.push({ type: "word", value, upper: value.toUpperCase(), start: index, end });
       index = end;
       continue;
     }
 
-    tokens.push({ type: "punct", value: char });
+    tokens.push({ type: "punct", value: char, start: index, end: index + 1 });
     index += 1;
   }
 

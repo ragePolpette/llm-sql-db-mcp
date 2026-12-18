@@ -77,10 +77,20 @@ For targets with an LLM provider (`llm_provider` set to `lmstudio` or `ollama`),
 
 Columns named like an Italian fiscal code (`cf`, `codice_fiscale`, `codfiscale`, ...) or VAT number (`partita_iva`, `piva`, `vat`, ...) are treated as technical columns, because in the databases this server was built for they are the business keys that operators use to correlate records.
 
-- VAT numbers, and the 11-digit fiscal code of companies (which is the VAT number), identify businesses, are public, and are returned in clear.
+- Checksum-valid VAT numbers (11 digits, with or without `IT`) are masked by the value floor, in any column and inside free text or file names, as `PIVA_<digest>` (hash backend) or `[PIVA_n]` (gateway backend). A VAT number can belong to a sole trader or a professional, that is to a natural person, and the 11 digits do not tell a company from a person. An 11-digit code that fails the checksum is not touched. Numeric SQL columns are kept by type, so a VAT number stored as `bigint` is not masked.
 - The 16-character fiscal code of a natural person is personal data: it encodes name, birth date, sex, and place of birth. A deterministic value floor replaces every checksum-valid personal fiscal code (omocodia included, upper or lower case) with `CF_<digest>`, in any column and inside free text or file names (for example the SDI file name `IT<code>_00001.xml`). The pseudonym is stable for a given `ANON_HASH_SALT`, so records can still be correlated across queries, but not with external systems.
 
 To mask a whole column regardless of its values, mark it as sensitive with the catalog CLI (`npm run anon:catalog -- set dbo.Clienti.PartitaIva sensitive --kind text`).
+
+### Gateway backend (Masach)
+
+With `anonymization_backend: "gateway"` the replacements come from a local [Masach](https://github.com/ragePolpette/masach) gateway instead of salted hashes: reversible placeholders (`[PERSONA_3]`, `[PIVA_7]`) shared with every other system that uses the same gateway and namespace. The decision of *what* to mask is unchanged (catalog, heuristics, provider, value floor); only the replacement differs.
+
+- **Queries.** A placeholder inside a string literal (`WHERE piva = '[PIVA_3]'`, `LIKE '%[PERSONA_2]%'`) is resolved by the gateway and bound as a parameter (`@masach_0`): the value never enters the SQL text, so a value containing a quote cannot alter the statement. The value is the surface this target's database produced (source `sql:<target_id>`), so equality matches what the table holds. A placeholder written as a bracketed identifier, or unknown to the gateway, is refused. `db_write` refuses statements containing placeholders.
+- **What stays inside the server.** The rewritten SQL and the resolved values are used only for execution. Responses and logs carry the client's SQL with placeholders; error messages are sanitized as before and then any resolved value is replaced by its placeholder.
+- **Fail closed.** If the gateway is unreachable or refuses a request, `db_read` returns an error and no rows.
+- **Token.** This server needs a Masach token with the `pseudonymize` and `rehydrate` scopes (`rehydrate` is needed to resolve placeholders). The resolved values never go back to the client, but the token is powerful: keep `MASACH_TOKEN` out of files, like the connection strings.
+- **Inference.** Resolving placeholders does not change the threat model: a client that can filter on a placeholder can still infer properties of the value through crafted queries (`LIKE`, `LEN`, `COUNT`). Output anonymization protects against accidental exposure to a client acting in good faith.
 
 ### System metadata and numeric columns
 

@@ -232,7 +232,13 @@ export function loadRuntimeConfig({ cwd = process.cwd(), env = process.env } = {
       failOpen: parseBoolean(env.ANON_FAIL_OPEN, false),
       timeoutMs: anonymizerTimeoutMs,
       minConfidence: anonymizerMinConfidence,
-      catalogPath: String(env.ANON_CATALOG_PATH ?? "").trim()
+      catalogPath: String(env.ANON_CATALOG_PATH ?? "").trim(),
+      gateway: {
+        url: String(env.MASACH_URL ?? "").trim(),
+        token: String(env.MASACH_TOKEN ?? "").trim(),
+        namespace: String(env.MASACH_NAMESPACE ?? "").trim() || "default",
+        timeoutMs: anonymizerTimeoutMs
+      }
     }
   };
 }
