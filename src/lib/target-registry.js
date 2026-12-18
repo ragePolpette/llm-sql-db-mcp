@@ -5,6 +5,9 @@ const allowedProviders = ["none", "lmstudio", "ollama"];
 const allowedStatuses = ["active", "disabled"];
 const allowedAnonymizationTrust = ["corroborated", "strict"];
 const allowedAnonymizationModes = ["off", "direct", "deterministic", "hybrid", "llm-strict"];
+// "hash": one-way salted tokens (NAME_1A2B...). "gateway": reversible placeholders from Masach,
+// shared with the other systems, which also lets queries carry placeholders ('[PIVA_3]').
+const allowedAnonymizationBackends = ["hash", "gateway"];
 export const TARGET_ENVIRONMENTS = ["dev", "test", "qa", "uat", "staging", "prod"];
 export const PRODUCTION_ENVIRONMENT = "prod";
 const ENVIRONMENT_ALIASES = new Map([
@@ -30,6 +33,7 @@ const targetSchema = z
     anonymization_enabled: z.boolean(),
     anonymization_mode: z.enum(allowedAnonymizationModes),
     anonymization_trust: z.enum(allowedAnonymizationTrust).default("corroborated"),
+    anonymization_backend: z.enum(allowedAnonymizationBackends).default("hash"),
     llm_provider: z.enum(allowedProviders),
     llm_model: z.string(),
     max_rows: z.number().int().positive(),
@@ -62,6 +66,14 @@ const targetSchema = z
           path: ["llm_model"]
         });
       }
+    }
+
+    if (!target.anonymization_enabled && target.anonymization_backend === "gateway") {
+      ctx.addIssue({
+        code: "custom",
+        message: "anonymization_backend \"gateway\" needs anonymization_enabled.",
+        path: ["anonymization_backend"]
+      });
     }
 
     // Only deterministic anonymization (rules, catalog, value floor) works without a provider.
@@ -188,6 +200,11 @@ function applyTargetEnvOverrides(target, env, warn) {
   const trust = env[`${prefix}_ANONYMIZATION_TRUST`];
   if (trust !== undefined && trust !== "") {
     nextTarget.anonymization_trust = String(trust).trim().toLowerCase();
+  }
+
+  const backend = env[`${prefix}_ANONYMIZATION_BACKEND`];
+  if (backend !== undefined && backend !== "") {
+    nextTarget.anonymization_backend = String(backend).trim().toLowerCase();
   }
 
   const provider = env[`${prefix}_LLM_PROVIDER`];

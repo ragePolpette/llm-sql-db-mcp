@@ -134,10 +134,13 @@ Runtime settings are read from environment variables. [.env.example](.env.exampl
 - `ANON_MIN_CONFIDENCE` (0-1, default 0.8): a provider `none` verdict below this confidence is ignored and the column is masked
 - `ANON_CATALOG_PATH` (optional): enables the self-populating column catalog; keep it outside the repository because it contains schema names
 - `ANON_CLASSIFIER_MODEL`, `ANON_CLASSIFIER_PROVIDER` (`ollama` or `lmstudio`), `ANON_CLASSIFIER_TIMEOUT_MS`: local model used only by `anon-catalog classify`, never on the query path
+- `MASACH_URL`, `MASACH_TOKEN` (scopes `pseudonymize,rehydrate`), `MASACH_NAMESPACE` (default `default`): required when a target uses `anonymization_backend: "gateway"`; the server refuses to start without them
 
 Per-target overrides can be supplied through `TARGET_<TARGET_ID>_...` environment variables for read, write, and anonymization behavior. On `prod` targets, overrides that would enable writes (`TARGET_<ID>_WRITE_ENABLED=true`) or disable anonymization (`TARGET_<ID>_ANONYMIZATION_ENABLED=false`) are ignored and a `target.prod_override_ignored` warning is logged.
 
 With `anonymization_mode: "deterministic"` the provider is never called (rules, column catalog and value floor only), so `llm_provider` may be `"none"` and `llm_model` empty; `hybrid`, `direct` and `llm-strict` still require a provider. Responses report in `anonymization_provider` the provider actually consulted: `none` for `deterministic`, and for any mode but `llm-strict` when `ANON_FIELD_IDENTIFICATION=heuristic`.
+
+Targets with anonymization enabled also accept `anonymization_backend`: `hash` (default, one-way salted tokens) or `gateway` (reversible placeholders from a local [Masach](https://github.com/ragePolpette/masach) gateway, shared with other systems; `db_read` then accepts placeholders inside string literals, such as `WHERE piva = '[PIVA_3]'`, and binds the real value as a parameter). Details in [SECURITY.md](SECURITY.md#gateway-backend-masach).
 
 Targets with anonymization enabled also accept `anonymization_trust` (`corroborated` by default, or `strict`). `strict` ignores any provider "not sensitive" verdict on columns that are not recognized deterministically, so those string columns are masked. Anonymization decisions are logged per reason (`db.anonymizer_decisions`) without values.
 
@@ -223,7 +226,7 @@ Output anonymization protects against accidental exposure to a client acting in 
 
 The goal is to reduce operational mistakes and unsafe MCP usage inside a controlled environment. It is not a public-cloud data access platform.
 
-When anonymization uses an LLM provider, raw sample values from the result columns are sent to the configured local provider (LM Studio or Ollama) during classification. VAT numbers are returned in clear by design; personal fiscal codes are pseudonymized as `CF_<digest>`; file names and plain date columns are returned in clear. Both points are explained in [SECURITY.md](SECURITY.md).
+When anonymization uses an LLM provider, raw sample values from the result columns are sent to the configured local provider (LM Studio or Ollama) during classification. Checksum-valid VAT numbers and personal fiscal codes are always pseudonymized; file names and plain date columns are returned in clear. Both points are explained in [SECURITY.md](SECURITY.md).
 
 See [SECURITY.md](SECURITY.md) for the threat model and reporting instructions, and [docs/AUTH_FUTURE_INTEGRATION.md](docs/AUTH_FUTURE_INTEGRATION.md) for the authentication boundary.
 

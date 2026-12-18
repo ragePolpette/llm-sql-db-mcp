@@ -12,6 +12,10 @@ const IBAN_CANDIDATE_REGEX = /\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30}\b/g;
 // Single-case candidates and the checksum keep false positives out of base64 and other mixed-case blobs.
 const PERSONAL_FISCAL_CODE_REGEX =
   /[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z](?![A-Z0-9])/gi;
+// Italian VAT number (partita IVA), optionally with the IT prefix, checksum-validated. Masked like the
+// other identifiers: a VAT number can belong to a sole trader or a professional, i.e. a natural person,
+// and nothing in the 11 digits tells a company from a person. "_" may follow (SDI file names).
+const VAT_NUMBER_REGEX = /(?<![0-9A-Za-z])(?:IT ?)?(\d{11})(?![0-9A-Za-z])/g;
 const FISCAL_CODE_ODD_VALUES = [1, 0, 5, 7, 9, 13, 15, 17, 19, 21, 2, 4, 18, 20, 11, 3, 6, 8, 12, 14, 16, 10, 22, 25, 24, 23];
 // ISO date/datetime strings, as the SQL Server driver serializes date and time columns.
 const ISO_DATETIME_REGEX = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
@@ -307,6 +311,34 @@ function toPhoneFromDigest(salt, key, value) {
   return `+39${digits}`;
 }
 
+// With the gateway backend `cfg.masker` turns a value into a reversible placeholder (see gateway.js);
+// otherwise the value becomes a salted hash token, as before.
+function maskToken(cfg, kind, value, hashToken) {
+  return cfg?.masker ? cfg.masker.replace(kind, value) : hashToken();
+}
+
+function isValidVatNumber(digits) {
+  if (!/^\d{11}$/.test(digits) || /^0{7}/.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < 10; i += 1) {
+    let digit = Number(digits[i]);
+    if (i % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  return (10 - (sum % 10)) % 10 === Number(digits[10]);
+}
+
+function maskVatNumbers(text, cfg, salt) {
+  return text.replace(VAT_NUMBER_REGEX, (match, digits) =>
+    isValidVatNumber(digits)
+      ? maskToken(cfg, "piva", match, () => `PIVA_${stableDigest(salt, "inline_piva", digits, 10)}`)
+      : match
+  );
+}
+
 function normalizeKind(kind) {
   const value = String(kind || "").trim().toLowerCase();
   if (!value || value === "none" || value === "null") return NONE_KIND;
@@ -579,6 +611,9 @@ function resolveKindForValue(key, value, fieldKindMap, cacheScope = GLOBAL_CACHE
 
 function replaceByKind(kind, key, value, cfg) {
   const raw = String(value ?? "");
+  if (cfg?.masker && kind !== NONE_KIND) {
+    return cfg.masker.replace(kind, raw);
+  }
   const normalizedKey = normalizeKey(key);
   const salt = getHashSalt(cfg);
 
@@ -609,9 +644,11 @@ function replaceByKind(kind, key, value, cfg) {
 function maskInlineWithHashes(value, cfg) {
   const salt = getHashSalt(cfg);
   const masked = String(value)
-    .replace(EMAIL_REGEX, match => `user_${stableDigest(salt, "inline_email", match, 10).toLowerCase()}@example.invalid`)
-    .replace(PHONE_TEXT_REGEX, match => toPhoneFromDigest(salt, "inline_phone", match));
-  return maskPersonalFiscalCodes(masked, salt);
+    .replace(EMAIL_REGEX, match =>
+      maskToken(cfg, "email", match, () => `user_${stableDigest(salt, "inline_email", match, 10).toLowerCase()}@example.invalid`)
+    )
+    .replace(PHONE_TEXT_REGEX, match => maskToken(cfg, "phone", match, () => toPhoneFromDigest(salt, "inline_phone", match)));
+  return maskVatNumbers(maskPersonalFiscalCodes(masked, cfg, salt), cfg, salt);
 }
 
 function isValidIban(candidate) {
@@ -643,24 +680,30 @@ function isValidPersonalFiscalCode(candidate) {
   return String.fromCharCode(65 + (sum % 26)) === code[15];
 }
 
-function maskPersonalFiscalCodes(text, salt) {
+function maskPersonalFiscalCodes(text, cfg, salt) {
   return text.replace(PERSONAL_FISCAL_CODE_REGEX, match =>
-    isValidPersonalFiscalCode(match) ? `CF_${stableDigest(salt, "inline_cf", match.toUpperCase(), 10)}` : match
+    isValidPersonalFiscalCode(match)
+      ? maskToken(cfg, "cf", match, () => `CF_${stableDigest(salt, "inline_cf", match.toUpperCase(), 10)}`)
+      : match
   );
 }
 
 // Deterministic floor applied to every string, even in columns judged technical/safe:
-// e-mail addresses, checksum-valid IBANs and checksum-valid personal fiscal codes are never allowed
-// through in clear. VAT numbers (and the 11-digit fiscal code of companies) stay in clear by design.
+// e-mail addresses, checksum-valid IBANs, checksum-valid personal fiscal codes and checksum-valid VAT
+// numbers are never allowed through in clear.
 function maskSensitiveValuePatterns(value, cfg) {
   if (typeof value !== "string") return value;
   const salt = getHashSalt(cfg);
   const masked = value
-    .replace(EMAIL_REGEX, match => `user_${stableDigest(salt, "inline_email", match, 10).toLowerCase()}@example.invalid`)
+    .replace(EMAIL_REGEX, match =>
+      maskToken(cfg, "email", match, () => `user_${stableDigest(salt, "inline_email", match, 10).toLowerCase()}@example.invalid`)
+    )
     .replace(IBAN_CANDIDATE_REGEX, match =>
-      isValidIban(match) ? `IBAN_${stableDigest(salt, "inline_iban", match.replace(/\s+/g, ""), 10)}` : match
+      isValidIban(match)
+        ? maskToken(cfg, "iban", match, () => `IBAN_${stableDigest(salt, "inline_iban", match.replace(/\s+/g, ""), 10)}`)
+        : match
     );
-  return maskPersonalFiscalCodes(masked, salt);
+  return maskVatNumbers(maskPersonalFiscalCodes(masked, cfg, salt), cfg, salt);
 }
 
 function isUnionLikeSql(sqlText) {
@@ -966,7 +1009,7 @@ async function identifyFieldsWithProvider(rows, cfg, fetchImpl, cacheScope = GLO
     "Do not use text as a generic fallback for every description field.",
     "Use org only for real company or institution names.",
     "Use name only for person names.",
-    "Italian VAT numbers and 11-digit company fiscal codes are not sensitive in this DB context: choose none for them. Personal fiscal codes (16 characters) are masked deterministically, whatever kind you choose.",
+    "Italian VAT numbers and personal fiscal codes (16 characters) are masked deterministically, whatever kind you choose: choose none for columns that only hold them.",
     "If the field is not clearly sensitive, choose none.",
     "Do not add extra text."
   ].join(" ");
@@ -1088,6 +1131,8 @@ export async function anonymizeRows(rows, cfg, options = {}) {
     systemQuery: isSystemMetadataQuery(options?.sqlText)
   });
   catalogCtx?.commit(columnProfiles, cfg);
+  // Gateway backend: one request turns every marker into a reversible placeholder. Fail closed.
+  const finalRows = cfg?.masker ? await cfg.masker.flush(masked) : masked;
   if (typeof options?.onReport === "function") {
     try {
       options.onReport({ ...report.summarize(), provider: providerState });
@@ -1095,7 +1140,7 @@ export async function anonymizeRows(rows, cfg, options = {}) {
       // Reporting must never affect anonymization.
     }
   }
-  return masked;
+  return finalRows;
 }
 
 export const __anonymizationCoreTestUtils = {

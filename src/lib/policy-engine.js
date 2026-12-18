@@ -28,6 +28,7 @@ export function toSafeTargetInfo(target) {
     allowed_tools: clone(target.allowed_tools),
     anonymization_mode: target.anonymization_mode,
     anonymization_trust: target.anonymization_trust,
+    anonymization_backend: target.anonymization_backend ?? "hash",
     effective_limits: {
       max_rows: target.max_rows,
       max_result_bytes: target.max_result_bytes

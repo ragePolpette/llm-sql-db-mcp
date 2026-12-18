@@ -1,4 +1,5 @@
 import { getCatalog } from "./anonymization/catalog.js";
+import { createGatewayMasker, GatewayError, sourceForTarget } from "./anonymization/gateway.js";
 import {
   anonymizeRows,
   extractJsonFromText,
@@ -148,6 +149,14 @@ export async function anonymizeQueryResult({
   const notes = buildAnonymizationNotes(origins);
 
   const anonymizerConfig = buildAnonymizerConfig(target, providerConfig);
+  if (target.anonymization_backend === "gateway") {
+    if (!providerConfig?.gatewayClient) {
+      throw new GatewayError("Target uses the anonymization gateway but MASACH_URL/MASACH_TOKEN are not configured.", {
+        code: "gateway_not_configured"
+      });
+    }
+    anonymizerConfig.masker = createGatewayMasker(providerConfig.gatewayClient, sourceForTarget(target.target_id));
+  }
   const maskedRows = await anonymizeRows(queryResult.rows, anonymizerConfig, {
     sqlText: queryResult.sql_text,
     columnOrigins,
@@ -170,6 +179,7 @@ export async function anonymizeQueryResult({
     anonymization_applied: true,
     anonymization_provider: effectiveProvider(target, providerConfig),
     anonymization_mode: normalizeMode(target.anonymization_mode),
+    anonymization_backend: target.anonymization_backend === "gateway" ? "gateway" : "hash",
     ...(notes.length > 0 ? { anonymization_notes: notes } : {})
   };
 }

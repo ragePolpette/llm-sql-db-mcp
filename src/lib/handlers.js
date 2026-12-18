@@ -6,6 +6,13 @@ import {
 } from "./policy-engine.js";
 import { assertReadSafeSql, assertWriteSafeSql } from "./sql-guard.js";
 import { sanitizeSqlErrorMessage } from "./sql-error-sanitizer.js";
+import {
+  containsPlaceholder,
+  GatewayError,
+  rewriteQueryPlaceholders,
+  scrubResolvedValues,
+  sourceForTarget
+} from "./anonymization/gateway.js";
 
 function createJsonResult(payload) {
   return {
@@ -174,6 +181,26 @@ function getTargetRuntimeBlocker(target) {
   return `Target "${target.target_id}" is not runtime-ready (${statusDetail}). Sync the dashboard runtime and restart/start the service before querying this target.`;
 }
 
+// Gateway targets: placeholders in the query become bound parameters with the original values. The
+// rewritten SQL and those values stay inside this function: logs and responses use the client's SQL.
+async function bindPlaceholders({ target, policy, sql, parameters, providerConfig }) {
+  if (!policy.anonymization_required || target.anonymization_backend !== "gateway") {
+    return { sql, parameters, resolvedValues: [] };
+  }
+  if (!providerConfig?.gatewayClient) {
+    throw new GatewayError("Target uses the anonymization gateway but MASACH_URL/MASACH_TOKEN are not configured.", {
+      code: "gateway_not_configured"
+    });
+  }
+  const rewrite = await rewriteQueryPlaceholders({
+    sql,
+    parameters,
+    client: providerConfig.gatewayClient,
+    source: sourceForTarget(target.target_id)
+  });
+  return { sql: assertReadSafeSql(rewrite.sql), parameters: rewrite.parameters, resolvedValues: rewrite.resolvedValues };
+}
+
 export function createHandlers({
   targetRegistry,
   env = process.env,
@@ -288,6 +315,19 @@ export function createHandlers({
         });
       }
 
+      let bound;
+      try {
+        bound = await bindPlaceholders({ target, policy, sql: normalizedSql, parameters, providerConfig });
+      } catch (error) {
+        if (!(error instanceof GatewayError)) throw error;
+        logDbEvent?.("query_failed", { tool: "db_read", target_id: target.target_id, error: error.code });
+        return createErrorResult(error.message, {
+          code: error.code,
+          target_id: targetId,
+          tool_name: "db_read"
+        });
+      }
+
       try {
         const runtimeBlocker = getTargetRuntimeBlocker(target);
         if (runtimeBlocker) {
@@ -310,8 +350,8 @@ export function createHandlers({
         });
         const result = await executeSqlRead({
           connectionString,
-          sqlText: normalizedSql,
-          parameters,
+          sqlText: bound.sql,
+          parameters: bound.parameters,
           maxRows: effectiveMaxRows,
           maxResultBytes: target.max_result_bytes,
           describeOrigins: policy.anonymization_required,
@@ -395,17 +435,21 @@ export function createHandlers({
         });
       } catch (error) {
         // On anonymized targets SQL Server runtime errors may echo data values: redact them in both
-        // the response and the logs (see sql-error-sanitizer.js).
-        const message = policy.anonymization_required
-          ? sanitizeSqlErrorMessage(error).message
-          : error.message;
+        // the response and the logs (see sql-error-sanitizer.js). Values bound from placeholders are
+        // put back as placeholders whatever the error.
+        const message = error instanceof GatewayError
+          ? error.message
+          : scrubResolvedValues(
+              policy.anonymization_required ? sanitizeSqlErrorMessage(error).message : error.message,
+              bound.resolvedValues
+            );
         logDbEvent?.("query_failed", {
           tool: "db_read",
           target_id: target.target_id,
           error: message
         });
         return createErrorResult(message, {
-          code: "db_read_failed",
+          code: error instanceof GatewayError ? error.code : "db_read_failed",
           target_id: targetId,
           tool_name: "db_read"
         });
@@ -443,6 +487,15 @@ export function createHandlers({
           target_id: targetId,
           tool_name: "db_write"
         });
+      }
+
+      // Placeholders are only resolved for reads. In a write they would be stored as literal text
+      // ("[PIVA_3]") in place of the real value, so the statement is refused.
+      if (target.anonymization_backend === "gateway" && containsPlaceholder(normalizedSql, parameters)) {
+        return createErrorResult(
+          "db_write does not resolve anonymization placeholders: write the statement without them.",
+          { code: "placeholder_in_write", target_id: targetId, tool_name: "db_write" }
+        );
       }
 
       try {

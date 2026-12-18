@@ -27,7 +27,14 @@ npm run anon:catalog -- set dbo.Ordini.Stato safe
 
 ## Value floor
 
-Every value that is not otherwise masked goes through a deterministic floor: e-mail addresses, checksum-valid IBANs and checksum-valid personal fiscal codes (16 characters, omocodia included) are always replaced, even in columns judged technical. VAT numbers and 11-digit company fiscal codes are not touched.
+Every value that is not otherwise masked goes through a deterministic floor: e-mail addresses, checksum-valid IBANs, checksum-valid personal fiscal codes (16 characters, omocodia included) and checksum-valid VAT numbers (11 digits, with or without `IT`) are always replaced, even in columns judged technical. An 11-digit code that fails the VAT checksum is not touched.
+
+## Backends
+
+`anonymization_backend` (per target) chooses the replacement, never the decision:
+
+- `hash` (default): one-way salted tokens (`NAME_1A2B3C4D`, `PIVA_...`), stable for a given `ANON_HASH_SALT`.
+- `gateway`: reversible placeholders from a local Masach gateway (`MASACH_URL`, `MASACH_TOKEN`, optional `MASACH_NAMESPACE`), shared with the other systems on the same gateway. Queries may then carry placeholders inside string literals; see SECURITY.md.
 
 ## Schema classification (on demand)
 

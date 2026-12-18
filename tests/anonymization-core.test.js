@@ -8,13 +8,13 @@ function resolvedOrigins(...columns) {
   return Object.fromEntries(columns.map(column => [column, { schema: "dbo", table: "t", column }]));
 }
 
-test("anonymizeRows preserves partita iva, masks personal fiscal codes and real sensitive keys", async () => {
+test("anonymizeRows masks valid VAT numbers, personal fiscal codes and real sensitive keys", async () => {
   const rows = await anonymizeRows(
     [
       {
         Id: 1,
         Email: "mario.rossi@example.com",
-        PartitaIva: "12345678901",
+        PartitaIva: "03714820598",
         CodiceFiscale: "RSSMRA80A01H501U",
         Telefono: "+39 333 1234567"
       }
@@ -34,7 +34,7 @@ test("anonymizeRows preserves partita iva, masks personal fiscal codes and real 
 
   assert.equal(rows[0].Id, 1);
   assert.match(rows[0].Email, /^user_[a-f0-9]{10}@example\.invalid$/);
-  assert.equal(rows[0].PartitaIva, "12345678901");
+  assert.match(rows[0].PartitaIva, /^PIVA_[A-F0-9]{10}$/, "a VAT number can belong to a natural person");
   assert.match(rows[0].CodiceFiscale, /^CF_[A-F0-9]{10}$/);
   assert.match(rows[0].Telefono, /^\+39\d{10}$/);
 });
@@ -484,7 +484,7 @@ test("cache scopes keep case-distinct target ids apart", () => {
   assert.notEqual(buildCacheScope("client-a", "SELECT 1 FROM t"), buildCacheScope("CLIENT-A", "SELECT 1 FROM t"));
 });
 
-test("personal fiscal codes are masked in cf columns, VAT numbers and company codes stay in clear", async () => {
+test("personal fiscal codes are masked in cf columns; 11-digit codes only when they are valid VAT numbers", async () => {
   const rows = await anonymizeRows(
     [
       { cf: "RSSMRA80A01H501U", piva: "12345678901" },
@@ -499,7 +499,7 @@ test("personal fiscal codes are masked in cf columns, VAT numbers and company co
   assert.match(rows[0].cf, /^CF_[A-F0-9]{10}$/);
   assert.match(rows[1].cf, /^CF_[A-F0-9]{10}$/, "omocodia");
   assert.equal(rows[2].cf, rows[0].cf, "case does not change the pseudonym");
-  assert.equal(rows[3].cf, "12345678901", "company fiscal code = VAT number");
+  assert.equal(rows[3].cf, "12345678901", "not a personal fiscal code, and not a valid VAT number either");
   assert.equal(rows[4].cf, "RSSMRA80A01H501A", "an invalid control character is not a fiscal code");
   assert.equal(rows[0].piva, "12345678901");
 });

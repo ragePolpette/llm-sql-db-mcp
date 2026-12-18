@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { flushAllCatalogs } from "./lib/anonymization/catalog.js";
 import { anonymizeQueryResult } from "./lib/anonymizer.js";
+import { createGatewayClient } from "./lib/anonymization/gateway.js";
 import { isOriginAllowed, loadRuntimeConfig } from "./lib/config.js";
 import { closeSqlServerPools, executeSqlServerRead, executeSqlServerWrite } from "./lib/drivers/sqlserver.js";
 import { createHandlers } from "./lib/handlers.js";
@@ -106,6 +107,20 @@ function assertHashSaltForAnonymizedTargets(targetRegistry, providerConfig) {
   }
 }
 
+// Targets on the gateway backend need Masach configured; the client is built once and shared.
+function attachGatewayClient(targetRegistry, providerConfig) {
+  const gatewayTargetIds = targetRegistry
+    .list()
+    .filter(target => target.status === "active" && target.anonymization_enabled && target.anonymization_backend === "gateway")
+    .map(target => target.target_id);
+  if (gatewayTargetIds.length === 0) return;
+  const { url, token, namespace, timeoutMs } = providerConfig.gateway ?? {};
+  if (!url || !token) {
+    throw new Error(`MASACH_URL and MASACH_TOKEN are required because these targets use the gateway: ${gatewayTargetIds.join(", ")}.`);
+  }
+  providerConfig.gatewayClient = createGatewayClient({ url, token, namespace, timeoutMs });
+}
+
 function buildMcpServer(config, dependencies) {
   const server = new McpServer({
     name: config.serverName,
@@ -193,6 +208,7 @@ export async function createApp({
   });
   const targetRegistry = await loadTargetRegistry(config.targetsFile, { env: process.env, logger });
   assertHashSaltForAnonymizedTargets(targetRegistry, config.providers);
+  attachGatewayClient(targetRegistry, config.providers);
   const app = createMcpExpressApp({ host: config.host });
   const sessionStore = new SessionStore({
     defaultTtlMs: config.sessionTtlMs
